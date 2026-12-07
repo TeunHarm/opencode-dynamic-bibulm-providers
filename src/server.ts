@@ -6,7 +6,7 @@ import { reloadAllProviders, addProvider, validateAddProviderParams, persistProv
 import { persistProvidersToLocalConfig } from "./persist.js"
 import { shouldDiscover, getApiKey, type ProviderConfig, type OpenCodeConfig } from "./types.js"
 
-export const id = "opencode-dynamic-custom-providers"
+export const id = "opencode-bibulm-providers"
 
 export type { ProviderConfig, OpenCodeConfig } from "./types.js"
 export { getApiKey } from "./types.js"

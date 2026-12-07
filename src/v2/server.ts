@@ -3,7 +3,7 @@ import { parseOptions } from "./options.js"
 import { DynamicProvidersRpc } from "./rpc.js"
 import { createService, legacyEnvName, type AddProviderInput, type RefreshResult } from "./service.js"
 
-export const id = "opencode-dynamic-custom-providers-v2"
+export const id = "opencode-bibulm-providers-v2"
 
 export { DynamicProvidersRpc, RPC_ID } from "./rpc.js"
 export type { AddProviderResult, ProviderStatus, RefreshResult } from "./rpc.js"

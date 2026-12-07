@@ -10,6 +10,9 @@ test("reloadAllProviders replaces stale provider models", async () => {
     if (value === "https://models.dev/api.json") {
       return new Response(JSON.stringify({}), { status: 200 })
     }
+    if (value === "https://example.test/bibulm/models") {
+      return new Response("Not Found", { status: 404 })
+    }
     if (value === "https://example.test/v1/models") {
       return new Response(JSON.stringify({ data: [{ id: "fresh-model" }] }), { status: 200 })
     }
@@ -47,6 +50,9 @@ test("reloadAllProviders includes providers with baseURL even without dynamic fl
     const value = String(url)
     if (value === "https://models.dev/api.json") {
       return new Response(JSON.stringify({}), { status: 200 })
+    }
+    if (value === "https://example.test/bibulm/models") {
+      return new Response("Not Found", { status: 404 })
     }
     if (value === "https://example.test/v1/models") {
       return new Response(JSON.stringify({ data: [{ id: "fresh-model" }] }), { status: 200 })

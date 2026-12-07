@@ -7,52 +7,61 @@ import assert from "node:assert/strict"
 import fs from "node:fs/promises"
 import path from "node:path"
 import plugin from "../../packages/v2/dist/v2/server.js"
-import { clearModelsDevCache, discoverAndEnrich, fetchEndpointModels, modelsURL } from "../../packages/v2/dist/v2/discover.js"
+import { bibulmModelsURL, clearModelsDevCache, discoverAndEnrich, fetchEndpointModels, modelsURL } from "../../packages/v2/dist/v2/discover.js"
 import { createHost, settle, startFixture, stubModelsDev, tempDir } from "./helpers.mjs"
 
 const KEY = "synthetic-origin-key-0001"
 const APPROVED = "https://approved.example"
 
 const AUTHORITY_LOOKING = [
-  [`${APPROVED}//attacker.example/v1`, "//attacker.example/v1/models"],
-  [`${APPROVED}///attacker.example/v1`, "///attacker.example/v1/models"],
-  [`${APPROVED}////attacker.example:8443/v1/`, "////attacker.example:8443/v1/models"],
-  [`${APPROVED}//attacker.example`, "//attacker.example/models"],
-  [`${APPROVED}//user@attacker.example/v1`, "//user@attacker.example/v1/models"],
-  [`${APPROVED}/\\attacker.example/v1`, "//attacker.example/v1/models"],
-  [`${APPROVED}//attacker.example/v1/models`, "//attacker.example/v1/models"],
-  [`${APPROVED}//attacker.example/v1?api-version=2`, "//attacker.example/v1/models"],
-  [`${APPROVED}:8443//attacker.example/v1`, "//attacker.example/v1/models"],
-  ["http://127.0.0.1:9//attacker.example/v1", "//attacker.example/v1/models"],
+  [`${APPROVED}//attacker.example/v1`, "//attacker.example/bibulm/models", "//attacker.example/v1/models"],
+  [`${APPROVED}///attacker.example/v1`, "///attacker.example/bibulm/models", "///attacker.example/v1/models"],
+  [`${APPROVED}////attacker.example:8443/v1/`, "////attacker.example:8443/bibulm/models", "////attacker.example:8443/v1/models"],
+  [`${APPROVED}//attacker.example`, "//attacker.example/bibulm/models", "//attacker.example/models"],
+  [`${APPROVED}//user@attacker.example/v1`, "//user@attacker.example/bibulm/models", "//user@attacker.example/v1/models"],
+  [`${APPROVED}/\\attacker.example/v1`, "//attacker.example/bibulm/models", "//attacker.example/v1/models"],
+  [`${APPROVED}//attacker.example/v1/models`, "//attacker.example/bibulm/models", "//attacker.example/v1/models"],
+  [`${APPROVED}//attacker.example/v1?api-version=2`, "//attacker.example/bibulm/models", "//attacker.example/v1/models"],
+  [`${APPROVED}:8443//attacker.example/v1`, "//attacker.example/bibulm/models", "//attacker.example/v1/models"],
+  ["http://127.0.0.1:9//attacker.example/v1", "//attacker.example/bibulm/models", "//attacker.example/v1/models"],
 ]
 
-test("modelsURL keeps the base origin for authority-looking (double/multiple-slash) paths", () => {
-  for (const [base, pathname] of AUTHORITY_LOOKING) {
-    const url = modelsURL(base)
-    assert.equal(url.origin, new URL(base).origin, base)
-    assert.equal(url.pathname, pathname, base)
-    assert.equal(url.search, new URL(base).search, base)
+test("modelsURL and bibulmModelsURL keep the base origin for authority-looking paths", () => {
+  for (const [base, bibulmPath, standardPath] of AUTHORITY_LOOKING) {
+    const standard = modelsURL(base)
+    assert.equal(standard.origin, new URL(base).origin, base)
+    assert.equal(standard.pathname, standardPath, base)
+    assert.equal(standard.search, new URL(base).search, base)
+
+    const bibulm = bibulmModelsURL(base)
+    assert.equal(bibulm.origin, new URL(base).origin, base)
+    assert.equal(bibulm.pathname, bibulmPath, base)
+    assert.equal(bibulm.search, new URL(base).search, base)
   }
 })
 
-test("modelsURL normal paths, queries and already-/models paths are unchanged", () => {
+test("modelsURL and bibulmModelsURL handle normal paths, queries and already-/models paths", () => {
   const cases = [
-    [`${APPROVED}`, `${APPROVED}/models`],
-    [`${APPROVED}/`, `${APPROVED}/models`],
-    [`${APPROVED}/v1`, `${APPROVED}/v1/models`],
-    [`${APPROVED}/v1/`, `${APPROVED}/v1/models`],
-    [`${APPROVED}/api/openai/v1`, `${APPROVED}/api/openai/v1/models`],
-    [`${APPROVED}/v1/models`, `${APPROVED}/v1/models`],
-    [`${APPROVED}/v1/models/`, `${APPROVED}/v1/models`],
-    [`${APPROVED}/models`, `${APPROVED}/models`],
-    [`${APPROVED}/v1?api-version=2024-01`, `${APPROVED}/v1/models?api-version=2024-01`],
-    [`${APPROVED}/v1/models?api-version=2024-01&x=y`, `${APPROVED}/v1/models?api-version=2024-01&x=y`],
-    [`${APPROVED}:8443/v1`, `${APPROVED}:8443/v1/models`],
-    ["http://127.0.0.1:1234/v1", "http://127.0.0.1:1234/v1/models"],
-    [`${APPROVED}/v1#frag`, `${APPROVED}/v1/models`],
-    ["https://u:p@approved.example/v1", `${APPROVED}/v1/models`],
+    [`${APPROVED}`, `${APPROVED}/bibulm/models`, `${APPROVED}/models`],
+    [`${APPROVED}/`, `${APPROVED}/bibulm/models`, `${APPROVED}/models`],
+    [`${APPROVED}/v1`, `${APPROVED}/bibulm/models`, `${APPROVED}/v1/models`],
+    [`${APPROVED}/v1/`, `${APPROVED}/bibulm/models`, `${APPROVED}/v1/models`],
+    [`${APPROVED}/api/openai/v1`, `${APPROVED}/api/openai/bibulm/models`, `${APPROVED}/api/openai/v1/models`],
+    [`${APPROVED}/v1/models`, `${APPROVED}/bibulm/models`, `${APPROVED}/v1/models`],
+    [`${APPROVED}/v1/models/`, `${APPROVED}/bibulm/models`, `${APPROVED}/v1/models`],
+    [`${APPROVED}/models`, `${APPROVED}/bibulm/models`, `${APPROVED}/models`],
+    [`${APPROVED}/bibulm/models`, `${APPROVED}/bibulm/models`, `${APPROVED}/bibulm/models`],
+    [`${APPROVED}/v1?api-version=2024-01`, `${APPROVED}/bibulm/models?api-version=2024-01`, `${APPROVED}/v1/models?api-version=2024-01`],
+    [`${APPROVED}/v1/models?api-version=2024-01&x=y`, `${APPROVED}/bibulm/models?api-version=2024-01&x=y`, `${APPROVED}/v1/models?api-version=2024-01&x=y`],
+    [`${APPROVED}:8443/v1`, `${APPROVED}:8443/bibulm/models`, `${APPROVED}:8443/v1/models`],
+    ["http://127.0.0.1:1234/v1", "http://127.0.0.1:1234/bibulm/models", "http://127.0.0.1:1234/v1/models"],
+    [`${APPROVED}/v1#frag`, `${APPROVED}/bibulm/models`, `${APPROVED}/v1/models`],
+    ["https://u:p@approved.example/v1", `${APPROVED}/bibulm/models`, `${APPROVED}/v1/models`],
   ]
-  for (const [base, expected] of cases) assert.equal(modelsURL(base).href, expected, base)
+  for (const [base, expectedBibulm, expectedStandard] of cases) {
+    assert.equal(bibulmModelsURL(base).href, expectedBibulm, base)
+    assert.equal(modelsURL(base).href, expectedStandard, base)
+  }
 })
 
 /** Records every fetch (URL + Authorization) and answers from memory; nothing leaves the process. */
@@ -70,7 +79,7 @@ function recordingFetch(respond = () => Response.json({ data: [{ id: "m1" }] }))
 }
 
 test("authenticated fetchEndpointModels: first request and credential stay on the approved origin", async () => {
-  for (const [base, pathname] of AUTHORITY_LOOKING) {
+  for (const [base, bibulmPath] of AUTHORITY_LOOKING) {
     const rec = recordingFetch()
     try {
       const items = await fetchEndpointModels(base, { apiKey: KEY })
@@ -81,7 +90,7 @@ test("authenticated fetchEndpointModels: first request and credential stay on th
     assert.equal(rec.calls.length, 1, base)
     const [call] = rec.calls
     assert.equal(call.origin, new URL(base).origin, `request origin for ${base}`)
-    assert.equal(new URL(call.url).pathname, pathname, base)
+    assert.equal(new URL(call.url).pathname, bibulmPath, base)
     assert.equal(call.auth, `Bearer ${KEY}`)
     assert.equal(rec.calls.some((c) => c.url.includes("://attacker.example")), false, base)
   }
@@ -97,7 +106,7 @@ test("authenticated discoverAndEnrich never sends the credential off the approve
     rec.restore()
   }
   const withAuth = rec.calls.filter((c) => c.auth)
-  assert.deepEqual(withAuth.map((c) => c.url), [`${APPROVED}//attacker.example/v1/models`])
+  assert.deepEqual(withAuth.map((c) => c.url), [`${APPROVED}//attacker.example/bibulm/models`])
   assert.equal(rec.calls.some((c) => c.origin === "https://attacker.example"), false)
 })
 
@@ -154,8 +163,8 @@ test("add-provider with an authority-looking base path authenticates only agains
   assert.ok(authed.length > 0, "discovery was attempted with the key")
   for (const call of authed) assert.equal(call.origin, approved, `credential sent to ${call.url}`)
   assert.equal(calls.some((c) => c.origin !== approved && c.url !== "https://models.dev/api.json"), false, JSON.stringify(calls))
-  assert.deepEqual(fixture.state.seenPaths, ["//attacker.example/v1/models"])
-  assert.deepEqual(fixture.state.seenAuth, [`Bearer ${KEY}`])
+  assert.deepEqual(fixture.state.seenPaths, ["//attacker.example/bibulm/models", "//attacker.example/v1/models"])
+  assert.deepEqual(fixture.state.seenAuth, [`Bearer ${KEY}`, `Bearer ${KEY}`])
   // The loopback fixture only serves /v1/models, so this base path is simply not a provider.
   assert.equal(result.ok, false)
   assert.equal(result.code, "discovery_failed")
@@ -163,7 +172,7 @@ test("add-provider with an authority-looking base path authenticates only agains
   assert.equal(await fs.stat(path.join(directory, "opencode.jsonc")).then(() => true, () => false), false)
 })
 
-test("add-provider with a normal base path still succeeds on the approved origin", async () => {
+test("add-provider with a normal base path falls back to /v1/models and succeeds on the approved origin", async () => {
   restore = stubModelsDev({})
   const directory = await tempDir()
   const host = createHost({ directory })
@@ -171,6 +180,6 @@ test("add-provider with a normal base path still succeeds on the approved origin
   await settle()
   const result = await host.rpcs.at(-1).handlers.addProvider({ providerID: "plain", baseURL: fixture.baseURL, apiKey: KEY })
   assert.equal(result.ok, true, result.message)
-  assert.deepEqual(fixture.state.seenPaths, ["/v1/models"])
-  assert.deepEqual(fixture.state.seenAuth, [`Bearer ${KEY}`])
+  assert.deepEqual(fixture.state.seenPaths, ["/bibulm/models", "/v1/models"])
+  assert.deepEqual(fixture.state.seenAuth, [`Bearer ${KEY}`, `Bearer ${KEY}`])
 })

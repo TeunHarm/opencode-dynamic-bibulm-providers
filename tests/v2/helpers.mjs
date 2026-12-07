@@ -39,6 +39,7 @@ export async function tempDir(prefix = "dcp-v2-") {
 export async function startFixture(initial = { models: ["fixture-a"] }) {
   const state = {
     models: initial.models,
+    bibulmModels: initial.bibulmModels,
     status: 200,
     requireKey: initial.requireKey,
     seenAuth: [],
@@ -65,6 +66,16 @@ export async function startFixture(initial = { models: ["fixture-a"] }) {
     if (state.requireKey && req.headers.authorization !== `Bearer ${state.requireKey}`) {
       res.writeHead(401, { "content-type": "application/json" })
       res.end(JSON.stringify({ error: "unauthorized" }))
+      return
+    }
+    if (req.url?.startsWith("/bibulm/models") && state.bibulmModels !== undefined) {
+      if (state.status !== 200) {
+        res.writeHead(state.status)
+        res.end("unavailable")
+        return
+      }
+      res.writeHead(200, { "content-type": "application/json" })
+      res.end(JSON.stringify({ object: "list", provider: "bibulm", data: state.bibulmModels }))
       return
     }
     if (req.url?.startsWith("/v1/models")) {

@@ -1,6 +1,6 @@
 import type { Model } from "@opencode/plugin"
 import type { DeepMutable } from "@opencode/plugin/promise/types"
-import type { EnrichedModel } from "./discover.js"
+import type { EnrichedModel, ModelCompatibility, ReasoningControls } from "./discover.js"
 
 type MutableModel = DeepMutable<Model.Info>
 
@@ -8,6 +8,11 @@ const STATUSES = new Set(["alpha", "beta", "deprecated", "active"])
 
 const DEFAULT_CONTEXT = 128_000
 const DEFAULT_OUTPUT = 4096
+
+export interface NativeVariant {
+  readonly id: string
+  readonly settings?: Readonly<Record<string, unknown>>
+}
 
 /** Plain, secret-free model definition derived from a successful discovery. */
 export interface NativeModel {
@@ -19,6 +24,8 @@ export interface NativeModel {
     readonly input: readonly string[]
     readonly output: readonly string[]
   }
+  readonly compatibility?: ModelCompatibility
+  readonly variants?: readonly NativeVariant[]
   readonly limit: {
     readonly context: number
     readonly input?: number
@@ -47,13 +54,30 @@ function modalities(value: unknown, fallback: readonly string[]): string[] {
   return result.length > 0 ? result : [...fallback]
 }
 
+function buildVariants(reasoning?: ReasoningControls): NativeVariant[] | undefined {
+  if (!reasoning?.supported) return undefined
+  const seen = new Set<string>()
+  const variants: NativeVariant[] = []
+  if (Array.isArray(reasoning.effort)) {
+    for (const effort of reasoning.effort) {
+      if (!effort || seen.has(effort)) continue
+      seen.add(effort)
+      variants.push({ id: effort, settings: { reasoningEffort: effort } })
+    }
+  }
+  if (reasoning.toggle && !seen.has("none")) {
+    variants.push({ id: "none", settings: { reasoningEffort: "none" } })
+  }
+  return variants.length > 0 ? variants : undefined
+}
+
 /**
- * Converts the V1 enrichment shape into V2 native model fields. V1-only fields
- * (reasoning, temperature, attachment) have no V2 schema equivalent and are dropped.
+ * Converts the enrichment shape into V2 native model fields.
  */
 export function toNativeModel(id: string, model: EnrichedModel): NativeModel | undefined {
   // `#` separates variants in V2 model references; sanitizeModelId already removes it.
   if (!id || id.includes("#") || id.trim() !== id) return undefined
+  if (model.type === "embedding") return undefined
 
   const input = modalities(model.modalities?.input, ["text"])
   const output = modalities(model.modalities?.output, ["text"])
@@ -83,11 +107,17 @@ export function toNativeModel(id: string, model: EnrichedModel): NativeModel | u
     ? (model.status as NativeModel["status"])
     : "active"
 
+  const variants = buildVariants(model.reasoning_controls)
+
   return {
     id,
     name: typeof model.name === "string" && model.name.length > 0 ? model.name : id,
     ...(typeof model.family === "string" && model.family.length > 0 ? { family: model.family } : {}),
     capabilities: { tools: model.tool_call === true, input, output },
+    ...(model.compatibility && Object.keys(model.compatibility).length > 0
+      ? { compatibility: model.compatibility }
+      : {}),
+    ...(variants ? { variants } : {}),
     limit: {
       context,
       ...(limitInput !== undefined ? { input: limitInput } : {}),
@@ -118,6 +148,14 @@ export function applyNativeModel(draft: MutableModel, model: NativeModel): void 
   // Optional schema fields are exact: an explicit `undefined` fails Model.Info decoding.
   if (model.family === undefined) delete draft.family
   else draft.family = model.family as NonNullable<Model.Info["family"]>
+  if (model.compatibility === undefined) delete draft.compatibility
+  else draft.compatibility = { ...model.compatibility } as NonNullable<Model.Info["compatibility"]>
+  if (model.variants !== undefined) {
+    draft.variants = model.variants.map((variant) => ({
+      id: variant.id as Model.Info["variants"][number]["id"],
+      ...(variant.settings ? { settings: { ...variant.settings } } : {}),
+    }))
+  }
   draft.capabilities = {
     tools: model.capabilities.tools,
     input: [...model.capabilities.input],

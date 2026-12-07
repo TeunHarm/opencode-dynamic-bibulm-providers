@@ -1,7 +1,7 @@
 import type { Rpc } from "@opencode/plugin/rpc"
 
 /** Shared server/TUI contract. Plain data only, so the TUI can import it without server code. */
-export const RPC_ID = "opencode-dynamic-custom-providers-v2"
+export const RPC_ID = "opencode-bibulm-providers-v2"
 
 // OpenCode 2.0.21 rejects JSON Schema `pattern` in RPC schemas ("patterns is set to error");
 // provider IDs are validated by the server handler instead.

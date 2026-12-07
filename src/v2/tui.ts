@@ -1,7 +1,7 @@
 import type { Plugin } from "@opencode/plugin/tui"
 import { DynamicProvidersRpc, isAddProviderResult, isRefreshResult, type AddProviderResult, type RefreshResult } from "./rpc.js"
 
-export const id = "opencode-dynamic-custom-providers-v2"
+export const id = "opencode-bibulm-providers-v2"
 
 type Context = Plugin.Context
 

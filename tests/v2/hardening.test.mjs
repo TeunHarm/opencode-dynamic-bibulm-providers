@@ -63,7 +63,8 @@ test("R1: agent tool may add a provider on an already configured origin, unauthe
   const before = fixture.state.seenAuth.length
   const out = await tool(host, "add-provider").execute({ providerID: "fresh", baseURL: fixture.baseURL }, toolContext())
   assert.match(out.content, /Provider 'fresh' added with 1 model/)
-  assert.deepEqual(fixture.state.seenAuth.slice(before), [null], "exactly one request and it carried no credential")
+  assert.deepEqual(fixture.state.seenPaths.slice(before), ["/bibulm/models", "/v1/models"])
+  assert.deepEqual(fixture.state.seenAuth.slice(before), [null, null], "single discovery attempt (with fallback) and it carried no credential")
   assert.deepEqual(Object.keys((await readConfig(directory)).providers), ["fresh"])
 })
 
@@ -119,7 +120,8 @@ test("R1: plugin option agentOrigins approves an extra origin for the tool, stil
   const { host } = await boot({}, { agentOrigins: [origin(fixture.baseURL), "https://bad.example/path", "not a url"] })
   const out = await tool(host, "add-provider").execute({ providerID: "fresh", baseURL: fixture.baseURL }, toolContext())
   assert.match(out.content, /added with 1 model/)
-  assert.deepEqual(fixture.state.seenAuth, [null])
+  assert.deepEqual(fixture.state.seenPaths, ["/bibulm/models", "/v1/models"])
+  assert.deepEqual(fixture.state.seenAuth, [null, null])
 })
 
 test("R1: trusted RPC origin change with an existing credential requires re-entering the key; with a key only that key reaches the new origin", async () => {
@@ -135,7 +137,8 @@ test("R1: trusted RPC origin change with an existing credential requires re-ente
     assert.equal(other.state.seenAuth.length, 0)
     result = await rpc(host).addProvider({ providerID: "proxy", baseURL: other.baseURL, overwrite: true, apiKey: "new-origin-key-xyz789" })
     assert.equal(result.ok, true, result.message)
-    assert.deepEqual(other.state.seenAuth, ["Bearer new-origin-key-xyz789"], "stored credential never sent to the new origin")
+    assert.deepEqual(other.state.seenPaths, ["/bibulm/models", "/v1/models"])
+    assert.deepEqual(other.state.seenAuth, ["Bearer new-origin-key-xyz789", "Bearer new-origin-key-xyz789"], "stored credential never sent to the new origin")
     assert.equal(result.credentialStored, true)
     assertNoSecret(result, "result", ["new-origin-key-xyz789", "stored-credential-abc123"])
   } finally {
@@ -184,7 +187,8 @@ test("R1: cross-origin redirects are not followed (no request, no credential to 
       same.state.redirect = undefined
       result = await rpc(host).addProvider({ providerID: "moved", baseURL: same.baseURL.replace("/v1", "/v0"), apiKey: "redirect-key-123456" })
       assert.equal(result.ok, true, result.message)
-      assert.deepEqual(same.state.seenAuth, ["Bearer redirect-key-123456"])
+      assert.deepEqual(same.state.seenPaths, ["/v0/bibulm/models", "/v1/models"])
+      assert.deepEqual(same.state.seenAuth, ["Bearer redirect-key-123456", "Bearer redirect-key-123456"])
     } finally {
       globalThis.fetch = original
       await same.close()
@@ -327,7 +331,7 @@ test("R4 review repro: changing a provider's URL re-discovers the new endpoint a
     await editConfig(directory, (config) => (config.providers.proxy.settings.baseURL = other.baseURL))
     await host.configReload()
     await until(() => models(host, "proxy")?.join() === "b", 2000, "new endpoint discovered")
-    assert.equal(other.state.seenAuth.length, 1, "exactly one discovery for the new endpoint")
+    assert.deepEqual(other.state.seenPaths, ["/bibulm/models", "/v1/models"], "single discovery attempt (with fallback) for the new endpoint")
     assert.equal((await statusOf(host, "proxy")).baseURL, other.baseURL)
   } finally {
     await other.close()
@@ -356,17 +360,17 @@ test("R4: removing and re-adding the same ID re-discovers; package changes are a
   const entry = { settings: { baseURL: fixture.baseURL } }
   await fs.writeFile(configFile(directory), JSON.stringify({ providers: { proxy: entry } }))
   const { host } = await boot({ directory, configFromFile: true })
-  assert.equal(fixture.state.seenAuth.length, 1)
+  assert.deepEqual(fixture.state.seenPaths, ["/bibulm/models", "/v1/models"])
   await editConfig(directory, (config) => delete config.providers.proxy)
   await host.configReload()
   await until(async () => (await rpc(host).status({})).providers.length === 0, 2000, "removed from status")
   await editConfig(directory, (config) => (config.providers.proxy = entry))
   await host.configReload()
   await until(() => models(host, "proxy")?.join() === "alpha", 2000, "re-added")
-  assert.equal(fixture.state.seenAuth.length, 2, "re-added ID was discovered again")
+  assert.equal(fixture.state.seenAuth.length, 4, "re-added ID was discovered again")
   await editConfig(directory, (config) => (config.providers.proxy.package = "@ai-sdk/openai-compatible"))
   await host.configReload()
-  await until(() => fixture.state.seenAuth.length === 3, 2000, "package change re-discovered")
+  await until(() => fixture.state.seenAuth.length === 6, 2000, "package change re-discovered")
 })
 
 // ── R5: lifecycle, cancellation and disposal ──

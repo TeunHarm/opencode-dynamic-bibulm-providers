@@ -65,7 +65,7 @@ function models(host, id) {
 test("default export matches the V2 loader contract { id, setup } and is not a V1 { id, server }", () => {
   assert.equal(typeof plugin.id, "string")
   assert.equal(plugin.id, pluginID)
-  assert.equal(pluginID, "opencode-dynamic-custom-providers-v2")
+  assert.equal(pluginID, "opencode-bibulm-providers-v2")
   assert.equal(typeof plugin.setup, "function")
   assert.equal("server" in plugin, false)
   assert.equal(DynamicProvidersRpc.id, RPC_ID)
@@ -77,6 +77,71 @@ test("RPC and tool schemas avoid JSON Schema keywords the 2.0.21 host rejects (p
   assert.equal(JSON.stringify(DynamicProvidersRpc).includes('"pattern"'), false)
   const { host } = await boot({})
   for (const t of host.tools) assert.equal(JSON.stringify(t.input).includes('"pattern"'), false, t.name)
+})
+
+test("startup discovers BibuLM /bibulm/models directly in a single request and populates full Model.Info", async () => {
+  const bibulm = await startFixture({
+    bibulmModels: [
+      {
+        id: "qwen3-coder-30b",
+        name: "Qwen3 Coder 30B",
+        type: "chat",
+        opencode: {
+          v2: {
+            modelID: "qwen3-coder-30b",
+            name: "Qwen3 Coder 30B",
+            type: "chat",
+            family: "qwen3moe",
+            capabilities: {
+              tools: true,
+              input: ["text", "image"],
+              output: ["text"],
+              temperature: true,
+              reasoning: { supported: true, toggle: true, effort: ["low", "medium", "high"] },
+            },
+            compatibility: {
+              reasoningField: "reasoning_content",
+              maxTokensField: "max_tokens",
+              streamUsage: true,
+            },
+            cost: { input: 0, output: 0, cache: { read: 0, write: 0 } },
+            limit: { context: 65536, output: 32768 },
+          },
+        },
+      },
+      {
+        id: "nomic-embed-text",
+        name: "Nomic Embed",
+        type: "embedding",
+        capabilities: { embeddings: true },
+      },
+    ],
+  })
+  try {
+    const { host } = await boot({
+      configProviders: { bibulm: { name: "BibuLM", settings: { baseURL: bibulm.baseURL } } },
+    })
+    assert.deepEqual(models(host, "bibulm"), ["qwen3-coder-30b"])
+    assert.deepEqual(bibulm.state.seenPaths, ["/bibulm/models"])
+    const record = host.records().get("bibulm")
+    decodeProvider(record)
+    const decoded = decodeModels(record)
+    assert.equal(decoded.length, 1)
+    const m = decoded[0]
+    assert.equal(m.limit.context, 65536)
+    assert.equal(m.limit.output, 32768)
+    assert.equal(m.family, "qwen3moe")
+    assert.equal(m.capabilities.tools, true)
+    assert.deepEqual(m.capabilities.input, ["text", "image"])
+    assert.deepEqual(m.compatibility, { reasoningField: "reasoning_content", maxTokensField: "max_tokens" })
+    assert.deepEqual(
+      m.variants.map((v) => v.id),
+      ["low", "medium", "high", "none"],
+    )
+    assert.deepEqual(m.cost, [{ input: 0, output: 0, cache: { read: 0, write: 0 } }])
+  } finally {
+    await bibulm.close()
+  }
 })
 
 test("startup discovers eligible config providers once and produces schema-valid native models", async () => {
@@ -95,9 +160,9 @@ test("startup discovers eligible config providers once and produces schema-valid
   assert.equal(unknown.capabilities.tools, false)
   assert.equal(record.provider.package, NATIVE)
   assert.equal(record.provider.settings.baseURL, fixture.baseURL)
-  // Exactly one models request at startup; nothing polls afterwards.
+  // One /bibulm/models probe + one /v1/models fallback at startup; nothing polls afterwards.
+  assert.deepEqual(fixture.state.seenPaths, ["/bibulm/models", "/v1/models"])
   const before = fixture.state.seenAuth.length
-  assert.equal(before, 1)
   await new Promise((resolve) => setTimeout(resolve, 150))
   assert.equal(fixture.state.seenAuth.length, before)
 })
@@ -184,7 +249,7 @@ test("providers removed from config disappear after the next fold; newly configu
   await host.provider.reload()
   assert.equal(host.records().has("proxy") && models(host, "proxy").length > 0, false, "removed provider not resurrected")
   assert.deepEqual(models(host, "later"), ["fixture-a", "vendor/gpt-4o"])
-  assert.equal(fixture.state.seenAuth.length - before, 1, "exactly one discovery for the new provider")
+  assert.deepEqual(fixture.state.seenPaths.slice(before), ["/bibulm/models", "/v1/models"], "single discovery attempt (with fallback) for the new provider")
 })
 
 test("refresh removes stale IDs, adds new ones, and retains last-good inventory on outage and empty results", async () => {

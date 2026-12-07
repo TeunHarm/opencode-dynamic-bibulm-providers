@@ -1,7 +1,7 @@
 {
-  "name": "opencode-dynamic-custom-providers",
+  "name": "opencode-bibulm-providers",
   "version": "2.2.0",
-  "description": "Dynamic model discovery for OpenAI-compatible providers in OpenCode with models.dev enrichment",
+  "description": "Dynamic model discovery for BibuLM (/bibulm/models) and OpenAI-compatible providers in OpenCode with /v1/models and models.dev fallback",
   "type": "module",
   "main": "./dist/server.js",
   "types": "./dist/server.d.ts",

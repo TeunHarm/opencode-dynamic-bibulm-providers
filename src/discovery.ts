@@ -168,9 +168,40 @@ export function clearModelsDevCache(): void {
 
 // ── endpoint model response types ──
 
+interface OpenCodeV1ModelPayload {
+  id?: string
+  name?: string
+  family?: string
+  release_date?: string
+  status?: string
+  attachment?: boolean
+  reasoning?: boolean
+  temperature?: boolean
+  tool_call?: boolean
+  interleaved?: boolean | string | { field: string }
+  cost?: {
+    input: number
+    output: number
+    cache_read?: number
+    cache_write?: number
+  }
+  limit?: {
+    context: number
+    input?: number
+    output: number
+  }
+  modalities?: {
+    input: string[]
+    output: string[]
+  }
+}
+
 interface EndpointModelResponse {
   id: string
   name?: string
+  type?: string
+  family?: string
+  status?: string
   context_length?: number
   max_completion_tokens?: number
   max_output_tokens?: number
@@ -178,6 +209,21 @@ interface EndpointModelResponse {
   context_window?: number
   input_cost?: number
   output_cost?: number
+  limit?: {
+    context?: number
+    input?: number
+    output?: number
+  }
+  cost?: {
+    input?: number
+    output?: number
+    cache_read?: number
+    cache_write?: number
+  }
+  modalities?: {
+    input?: string[]
+    output?: string[]
+  }
   capabilities?: {
     tool_choice?: boolean
     function_calling?: boolean
@@ -185,18 +231,24 @@ interface EndpointModelResponse {
     vision?: boolean
     temperature?: boolean
     structured_output?: boolean
+    embeddings?: boolean
   }
   supported_parameters?: string[]
+  opencode?: {
+    v1?: OpenCodeV1ModelPayload
+    v2?: Record<string, unknown>
+  }
 }
 
 // ── endpoint discovery ──
 
-export async function fetchEndpointModels(
-  baseURL: string,
-  apiKey?: string,
-): Promise<EndpointModelResponse[]> {
-  if (!isValidUrl(baseURL)) return []
+const FALLBACK_HTTP_STATUSES = new Set([404, 405, 501])
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+export function modelsURL(baseURL: string): URL {
   const url = new URL(baseURL)
   const cleanPath = url.pathname.replace(/\/+$/, "")
   const modelsPath = cleanPath.endsWith("/models")
@@ -213,7 +265,42 @@ export async function fetchEndpointModels(
   if (modelsUrl.origin !== url.origin) {
     throw new Error("models URL does not match the base URL origin")
   }
+  return modelsUrl
+}
 
+export function bibulmModelsURL(baseURL: string): URL {
+  const url = new URL(baseURL)
+  const clean = url.pathname.replace(/\/+$/, "")
+  let bibulmPath: string
+  if (clean.endsWith("/bibulm/models")) {
+    bibulmPath = clean
+  } else {
+    let prefix = clean
+    if (prefix.endsWith("/v1/models")) prefix = prefix.slice(0, -"/v1/models".length)
+    else if (prefix.endsWith("/models")) prefix = prefix.slice(0, -"/models".length)
+    else if (prefix.endsWith("/v1")) prefix = prefix.slice(0, -"/v1".length)
+    bibulmPath = `${prefix}/bibulm/models`
+  }
+  const target = new URL(url.href)
+  target.username = ""
+  target.password = ""
+  target.hash = ""
+  target.pathname = bibulmPath
+  target.search = url.search
+  if (target.origin !== url.origin) {
+    throw new Error("models URL does not match the base URL origin")
+  }
+  return target
+}
+
+type FetchModelsAttempt =
+  | { ok: true; models: EndpointModelResponse[] }
+  | { ok: false; fallback: boolean; error: Error }
+
+async function fetchModelsFromURL(
+  modelsUrl: URL,
+  apiKey?: string,
+): Promise<FetchModelsAttempt> {
   const headers: Record<string, string> = { "Content-Type": "application/json" }
   if (apiKey) {
     headers["Authorization"] = `Bearer ${apiKey}`
@@ -230,21 +317,63 @@ export async function fetchEndpointModels(
       const body = await res.text()
       if (body) detail = sanitizeErrorMessage(body.slice(0, 500))
     } catch { /* ignore read errors */ }
-    throw new Error(`HTTP ${res.status}: ${detail}`)
+    return {
+      ok: false,
+      fallback: FALLBACK_HTTP_STATUSES.has(res.status),
+      error: new Error(`HTTP ${res.status}: ${detail}`),
+    }
   }
 
-  const rawData = await res.json()
+  let rawData: unknown
+  try {
+    rawData = await res.json()
+  } catch {
+    return {
+      ok: false,
+      fallback: true,
+      error: new Error(`Invalid JSON response from ${modelsUrl.pathname}`),
+    }
+  }
+
   const data = Array.isArray(rawData)
     ? rawData
-    : Array.isArray(rawData?.data)
+    : isRecord(rawData) && Array.isArray(rawData.data)
       ? rawData.data
       : null
 
   if (!data) {
-    throw new Error("Unexpected response format from /v1/models")
+    return {
+      ok: false,
+      fallback: true,
+      error: new Error(`Unexpected response format from ${modelsUrl.pathname}`),
+    }
   }
 
-  return data.filter((item: Record<string, unknown>) => typeof item?.id === "string")
+  return {
+    ok: true,
+    models: data.filter((item): item is EndpointModelResponse => isRecord(item) && typeof item.id === "string"),
+  }
+}
+
+export async function fetchEndpointModels(
+  baseURL: string,
+  apiKey?: string,
+): Promise<EndpointModelResponse[]> {
+  if (!isValidUrl(baseURL)) return []
+
+  const bibulmUrl = bibulmModelsURL(baseURL)
+  const standardUrl = modelsURL(baseURL)
+
+  const primary = await fetchModelsFromURL(bibulmUrl, apiKey)
+  if (primary.ok) return primary.models
+
+  if (primary.fallback && bibulmUrl.href !== standardUrl.href) {
+    const fallback = await fetchModelsFromURL(standardUrl, apiKey)
+    if (fallback.ok) return fallback.models
+    throw fallback.error
+  }
+
+  throw primary.error
 }
 
 // ── enrichment: merge endpoint data with models.dev ──
@@ -258,6 +387,7 @@ export interface EnrichedModel {
   reasoning?: boolean
   temperature?: boolean
   tool_call?: boolean
+  interleaved?: boolean | string | { field: string }
   cost?: {
     input: number
     output: number
@@ -279,11 +409,13 @@ function parseEndpointCapabilities(item: EndpointModelResponse) {
   let toolCall = false
   let reasoning = false
   let temperature = false
+  let vision = false
 
   if (item.capabilities) {
     if (item.capabilities.function_calling || item.capabilities.tool_choice) toolCall = true
     if (item.capabilities.reasoning) reasoning = true
     if (item.capabilities.temperature) temperature = true
+    if (item.capabilities.vision) vision = true
   }
 
   if (item.supported_parameters) {
@@ -293,19 +425,83 @@ function parseEndpointCapabilities(item: EndpointModelResponse) {
     if (item.supported_parameters.includes("temperature")) {
       temperature = true
     }
+    if (item.supported_parameters.includes("reasoning") || item.supported_parameters.includes("reasoning_effort")) {
+      reasoning = true
+    }
   }
 
-  return { toolCall, reasoning, temperature }
+  if (Array.isArray(item.modalities?.input) && item.modalities.input.includes("image")) {
+    vision = true
+  }
+
+  return { toolCall, reasoning, temperature, vision }
 }
 
 function endpointContextWindow(item: EndpointModelResponse): number | undefined {
-  const v = item.context_window ?? item.max_model_len ?? item.context_length
+  const v = item.limit?.context ?? item.context_window ?? item.max_model_len ?? item.context_length
   return typeof v === "number" ? v : undefined
 }
 
 function endpointMaxOutput(item: EndpointModelResponse): number | undefined {
-  const v = item.max_completion_tokens ?? item.max_output_tokens
+  const v = item.limit?.output ?? item.max_completion_tokens ?? item.max_output_tokens
   return typeof v === "number" ? v : undefined
+}
+
+function isEmbeddingModel(item: EndpointModelResponse): boolean {
+  return item.type === "embedding" || item.capabilities?.embeddings === true
+}
+
+function buildFromOpenCodeV1(
+  id: string,
+  item: EndpointModelResponse,
+  v1: OpenCodeV1ModelPayload,
+  displayStyle: DisplayStyle,
+): EnrichedModel {
+  const friendlyName =
+    (typeof v1.name === "string" && v1.name !== item.id ? v1.name : undefined) ??
+    (typeof item.name === "string" && item.name !== item.id ? item.name : undefined) ??
+    id
+
+  const epContext = v1.limit?.context ?? endpointContextWindow(item) ?? 128_000
+  const epOutput = v1.limit?.output ?? endpointMaxOutput(item) ?? 4096
+  const inputModalities = Array.isArray(v1.modalities?.input) && v1.modalities.input.length > 0
+    ? v1.modalities.input
+    : ["text"]
+  const outputModalities = Array.isArray(v1.modalities?.output) && v1.modalities.output.length > 0
+    ? v1.modalities.output
+    : ["text"]
+
+  const model: EnrichedModel = {
+    name: displayStyle === "slug" ? id : friendlyName,
+    limit: {
+      context: epContext,
+      ...(typeof v1.limit?.input === "number" ? { input: v1.limit.input } : {}),
+      output: epOutput,
+    },
+    modalities: {
+      input: inputModalities,
+      output: outputModalities,
+    },
+  }
+
+  if (typeof v1.family === "string" && v1.family.length > 0) model.family = v1.family
+  if (typeof v1.release_date === "string" && v1.release_date.length > 0) model.release_date = v1.release_date
+  if (typeof v1.status === "string" && v1.status.length > 0) model.status = v1.status
+  if (typeof v1.attachment === "boolean") model.attachment = v1.attachment
+  if (typeof v1.reasoning === "boolean") model.reasoning = v1.reasoning
+  if (typeof v1.temperature === "boolean") model.temperature = v1.temperature
+  if (typeof v1.tool_call === "boolean") model.tool_call = v1.tool_call
+  if (v1.interleaved !== undefined) model.interleaved = v1.interleaved
+  if (v1.cost && typeof v1.cost.input === "number" && typeof v1.cost.output === "number") {
+    model.cost = {
+      input: v1.cost.input,
+      output: v1.cost.output,
+      ...(typeof v1.cost.cache_read === "number" ? { cache_read: v1.cost.cache_read } : {}),
+      ...(typeof v1.cost.cache_write === "number" ? { cache_write: v1.cost.cache_write } : {}),
+    }
+  }
+
+  return model
 }
 
 export type DisplayStyle = "name" | "slug"
@@ -316,11 +512,19 @@ export async function discoverAndEnrich(
   displayStyle: DisplayStyle = "slug",
 ): Promise<Record<string, EnrichedModel>> {
   const rawModels = await fetchEndpointModels(baseURL, apiKey)
-  const lookup = await getLookupMap()
+  const needsModelsDev = rawModels.some((item) => !isEmbeddingModel(item) && !isRecord(item.opencode?.v1))
+  const lookup = needsModelsDev ? await getLookupMap() : new Map<string, ModelsDevModel>()
   const result: Record<string, EnrichedModel> = {}
 
   for (const item of rawModels) {
+    if (isEmbeddingModel(item)) continue
+
     const id = sanitizeModelId(item.id)
+    if (isRecord(item.opencode?.v1)) {
+      result[id] = buildFromOpenCodeV1(id, item, item.opencode.v1 as OpenCodeV1ModelPayload, displayStyle)
+      continue
+    }
+
     const key = normalizeModelId(id)
     const meta = lookup.get(key)
     const caps = parseEndpointCapabilities(item)
@@ -332,6 +536,14 @@ export async function discoverAndEnrich(
       ? id
       : (item.name && item.name !== item.id ? item.name : undefined) ?? meta?.name ?? id
 
+    const fallbackInput = caps.vision ? ["text", "image"] : ["text"]
+    const epModalities = item.modalities?.input?.length
+      ? {
+          input: item.modalities.input,
+          output: item.modalities.output?.length ? item.modalities.output : ["text"],
+        }
+      : undefined
+
     const model: EnrichedModel = {
       name: displayName,
       limit: {
@@ -339,7 +551,7 @@ export async function discoverAndEnrich(
         input: meta?.limit.input,
         output: epOutput ?? meta?.limit.output ?? 4096,
       },
-      modalities: meta?.modalities ?? { input: ["text"], output: ["text"] },
+      modalities: meta?.modalities ?? epModalities ?? { input: fallbackInput, output: ["text"] },
     }
 
     // Capabilities: prefer models.dev when available, fall back to endpoint-detected
@@ -347,7 +559,7 @@ export async function discoverAndEnrich(
       model.reasoning = caps.reasoning || meta.reasoning
       model.temperature = caps.temperature || meta.temperature
       model.tool_call = caps.toolCall || meta.tool_call
-      model.attachment = meta.attachment
+      model.attachment = caps.vision || meta.attachment
       model.family = meta.family
       model.release_date = meta.release_date
       model.status = meta.status
@@ -364,6 +576,7 @@ export async function discoverAndEnrich(
       if (caps.reasoning) model.reasoning = true
       if (caps.temperature) model.temperature = true
       if (caps.toolCall) model.tool_call = true
+      if (caps.vision) model.attachment = true
 
       if (typeof item.input_cost === "number" || typeof item.output_cost === "number") {
         model.cost = {

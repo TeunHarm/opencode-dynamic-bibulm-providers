@@ -10,7 +10,7 @@ import {
 } from "./commands.js"
 import { persistProvidersToLocalConfig } from "./persist.js"
 
-export const id = "opencode-dynamic-custom-providers"
+export const id = "opencode-bibulm-providers"
 
 function showPrompt(api: TuiPluginApi, title: string, placeholder?: string): Promise<string | null> {
   return new Promise((resolve) => {

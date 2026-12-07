@@ -85,6 +85,36 @@ test("invalid IDs are skipped instead of producing broken references", () => {
   const list = toNativeModels({
     good: { name: "good", limit: { context: 1, output: 1 } },
     "bad#x": { name: "bad", limit: { context: 1, output: 1 } },
+    embed: { name: "embed", type: "embedding", limit: { context: 8192, output: 8192 } },
   })
   assert.deepEqual(list.map((m) => m.id), ["good"])
+})
+
+test("BibuLM compatibility and reasoning effort/toggle map cleanly onto Model.Info", () => {
+  const model = apply("qwen3-coder-30b", {
+    name: "Qwen3 Coder 30B",
+    family: "qwen3moe",
+    type: "chat",
+    tool_call: true,
+    cost: { input: 0, output: 0, cache_read: 0, cache_write: 0 },
+    limit: { context: 65536, output: 32768 },
+    modalities: { input: ["text", "image"], output: ["text"] },
+    compatibility: { reasoningField: "reasoning_content", maxTokensField: "max_tokens" },
+    reasoning_controls: { supported: true, toggle: true, effort: ["low", "medium", "high"] },
+  })
+  assert.equal(model.name, "Qwen3 Coder 30B")
+  assert.equal(model.family, "qwen3moe")
+  assert.equal(model.capabilities.tools, true)
+  assert.deepEqual(model.capabilities.input, ["text", "image"])
+  assert.deepEqual(model.limit, { context: 65536, output: 32768 })
+  assert.deepEqual(model.compatibility, { reasoningField: "reasoning_content", maxTokensField: "max_tokens" })
+  assert.deepEqual(
+    model.variants.map((v) => ({ id: v.id, settings: v.settings })),
+    [
+      { id: "low", settings: { reasoningEffort: "low" } },
+      { id: "medium", settings: { reasoningEffort: "medium" } },
+      { id: "high", settings: { reasoningEffort: "high" } },
+      { id: "none", settings: { reasoningEffort: "none" } },
+    ],
+  )
 })
