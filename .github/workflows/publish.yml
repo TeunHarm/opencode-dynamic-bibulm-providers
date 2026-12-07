@@ -124,109 +124,6 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  publish-v1:
-    name: Publish opencode-dynamic-custom-providers
-    needs: verify
-    if: needs.verify.outputs.track == 'v1' && startsWith(github.ref, 'refs/tags/v1-plugin-v')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    environment:
-      name: npm-release-v1
-      url: https://www.npmjs.com/package/opencode-dynamic-custom-providers
-    permissions:
-      id-token: write # npm trusted publishing (OIDC); no npm token is used
-    env:
-      EXPECTED_NAME: opencode-dynamic-custom-providers
-      VERSION: ${{ needs.verify.outputs.version }}
-      DIST_TAG: ${{ needs.verify.outputs.dist_tag }}
-      TARBALL: ${{ needs.verify.outputs.tarball }}
-      SHA256: ${{ needs.verify.outputs.sha256 }}
-    steps:
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          package-manager-cache: false
-      - name: Verify toolchain
-        run: |
-          test "$(node --version)" = "v${NODE_VERSION}"
-          test "$(npm --version)" = "${NPM_VERSION}"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: npm-release-tarball
-          path: ${{ runner.temp }}/release
-      - name: Publish the verified tarball
-        working-directory: ${{ runner.temp }}/release
-        run: |
-          echo "${SHA256}  ${TARBALL}" | sha256sum -c -
-          [ "${TARBALL}" = "${EXPECTED_NAME}-${VERSION}.tgz" ] || { echo "::error::${TARBALL} is not ${EXPECTED_NAME}-${VERSION}.tgz"; exit 1; }
-          tar -xzOf "${TARBALL}" package/package.json \
-            | node -e 'let s="";process.stdin.on("data",(d)=>{s+=d}).on("end",()=>{const p=JSON.parse(s);if(p.name!==process.env.EXPECTED_NAME||p.version!==process.env.VERSION){console.error("::error::tarball is "+p.name+"@"+p.version);process.exit(1)}})'
-          case "${VERSION}" in *-*) want=next ;; *) want=latest ;; esac
-          [ "${DIST_TAG}" = "${want}" ] || { echo "::error::dist-tag ${DIST_TAG} for ${VERSION}, expected ${want}"; exit 1; }
-          # Registry guard, re-run on every attempt (a "Re-run failed jobs" retry skips `verify`):
-          # identical bytes already published -> no-op; different bytes -> fail; then a fresh,
-          # uncached dist-tags read: a stable release must be above the current `latest`, because
-          # npm's own downgrade check is skipped when --tag is explicit. Any registry error or
-          # malformed response fails closed; only a genuine 404 for both reads means "first publish".
-          decision="$(node --input-type=module - <<'JS'
-          import { createHash } from "node:crypto"
-          import { readFileSync } from "node:fs"
-          const { EXPECTED_NAME: name, VERSION: version, TARBALL: tarball, NPM_REGISTRY: registry } = process.env
-          const fail = (m) => { console.error(`::error::${name}@${version}: ${m}`); process.exit(1) }
-          const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v)
-          async function read(path) {
-            const url = new URL(path, registry)
-            let res, body
-            try {
-              res = await fetch(url, { headers: { accept: "application/json", "cache-control": "no-cache" }, signal: AbortSignal.timeout(30000) })
-              body = JSON.parse(await res.text())
-            } catch (e) { fail(`registry read ${url} failed: ${e.message}`) }
-            if (res.status === 404 && /^not found$/i.test(String(isObj(body) ? body.error : body))) return null
-            if (res.status !== 200 || !isObj(body)) fail(`registry read ${url} returned HTTP ${res.status} ${JSON.stringify(body).slice(0, 200)}`)
-            return body
-          }
-          // Strict SemVer 2.0.0 as in scripts/ci/release.mjs, plus build metadata (ignored for precedence).
-          // Strings only, at most 256 chars (npm's limit) before the regex runs.
-          const NUM = "0|[1-9]\\d*", PRE = "0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*", BUILD = "[0-9A-Za-z-]+"
-          const SEMVER = new RegExp(`^(${NUM})\\.(${NUM})\\.(${NUM})(?:-((?:${PRE})(?:\\.(?:${PRE}))*))?(?:\\+${BUILD}(?:\\.${BUILD})*)?$`)
-          const parse = (v) => (typeof v === "string" && v.length <= 256 && SEMVER.exec(v)) || fail(`malformed registry version ${JSON.stringify(v)}`)
-          // No leading zeros, so numeric identifiers compare exactly by length, then text (no Number()).
-          const cmpNum = (a, b) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0)
-          const packument = await read(encodeURIComponent(name))
-          // Only a genuine 404 means "no versions yet"; a successful packument must list its versions.
-          const versions = packument === null ? {} : packument.versions
-          if (packument !== null && !(isObj(versions) && Object.keys(versions).length > 0)) fail("malformed packument versions")
-          if (Object.hasOwn(versions, version)) {
-            const published = versions[version]?.dist?.integrity
-            if (typeof published !== "string") fail("malformed packument: no dist.integrity")
-            if (published === `sha512-${createHash("sha512").update(readFileSync(tarball)).digest("base64")}`) {
-              console.log("noop")
-              process.exit(0)
-            }
-            fail("already published with different contents; versions are immutable, bump and re-tag")
-          }
-          const tags = await read(`-/package/${encodeURIComponent(name)}/dist-tags`)
-          if ((tags === null) !== (packument === null)) fail("registry packument and dist-tags disagree about whether the package exists; retry later")
-          const y = parse(version)
-          if (!y[4]) {
-            const latest = [tags?.latest, packument?.["dist-tags"]?.latest].filter((v) => v !== undefined)
-            if (tags && !Object.hasOwn(tags, "latest")) fail("package exists but has no latest dist-tag")
-            for (const l of latest) {
-              const x = parse(l)
-              const d = cmpNum(x[1], y[1]) || cmpNum(x[2], y[2]) || cmpNum(x[3], y[3])
-              if (d > 0 || (d === 0 && !x[4])) fail(`current latest is ${l}; publishing ${version} with --tag latest would not move latest forward`)
-            }
-          }
-          console.log("publish")
-          JS
-          )" || exit 1
-          case "${decision}" in
-            noop) echo "::notice::${EXPECTED_NAME}@${VERSION} is already published with this exact tarball; nothing to do"; exit 0 ;;
-            publish) ;;
-            *) echo "::error::unexpected registry guard result ${decision}"; exit 1 ;;
-          esac
-          npm publish "./${TARBALL}" --access public --tag "${DIST_TAG}" --registry "${NPM_REGISTRY}" --provenance --ignore-scripts
-
   publish-v2:
     name: Publish opencode-dynamic-custom-providers-v2
     needs: verify
@@ -235,7 +132,7 @@ jobs:
     timeout-minutes: 15
     environment:
       name: npm-release-v2
-      url: https://www.npmjs.com/package/opencode-dynamic-custom-providers-v2
+      url: https://www.npmjs.com/package/opencode-dynamic-bibulm-providers-v2
     permissions:
       id-token: write # npm trusted publishing (OIDC); no npm token is used
     env:
