@@ -11,7 +11,7 @@ In your opencode.json(c) add:
 
 ```json
 "plugins": [
-  "opencode-bibulm-providers@latest"
+  "opencode-bibulm-providers-v2@latest"
 ],
 "providers": {
   "bibulm": {
