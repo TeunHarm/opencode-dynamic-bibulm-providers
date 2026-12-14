@@ -187,3 +187,68 @@ test("discoverAndEnrich uses opencode.v1 metadata from /bibulm/models and filter
   }
 })
 
+test("discoverAndEnrich maps canonical BibuLM /bibulm/models without opencode block or models.dev", async () => {
+  clearModelsDevCache()
+  const requests = []
+  globalThis.fetch = async (url) => {
+    const urlStr = String(url)
+    requests.push(urlStr)
+    if (urlStr === "https://models.dev/api.json") {
+      throw new Error("should not fetch models.dev for canonical /bibulm/models")
+    }
+    return new Response(JSON.stringify({
+      object: "list",
+      provider: "bibulm",
+      data: [
+        {
+          id: "qwen3-coder-30b",
+          name: "Qwen3 Coder 30B",
+          type: "chat",
+          architecture: "qwen3moe",
+          context_length: 65536,
+          max_output_tokens: 32768,
+          reasoning_field: "reasoning_content",
+          reasoning_effort_levels: ["minimal", "low", "medium", "high", "xhigh", "max"],
+          modalities: { input: ["text", "image"], output: ["text"] },
+          capabilities: {
+            tools: true,
+            vision: true,
+            reasoning: true,
+            reasoning_effort: true,
+            enable_thinking: true,
+            embeddings: false,
+            structured_output: true,
+            temperature: true,
+          },
+        },
+        {
+          id: "nomic-embed-text",
+          name: "Nomic Embed",
+          type: "embedding",
+          context_length: 8192,
+          capabilities: { embeddings: true },
+        },
+      ],
+    }), { status: 200 })
+  }
+
+  try {
+    const models = await discoverAndEnrich("http://127.0.0.1:1234/v1", KEY, "name")
+    assert.deepStrictEqual(Object.keys(models), ["qwen3-coder-30b"])
+    assert.deepStrictEqual(models["qwen3-coder-30b"], {
+      name: "Qwen3 Coder 30B",
+      family: "qwen3moe",
+      attachment: true,
+      reasoning: true,
+      temperature: true,
+      tool_call: true,
+      interleaved: { field: "reasoning_content" },
+      limit: { context: 65536, output: 32768 },
+      modalities: { input: ["text", "image"], output: ["text"] },
+    })
+    assert.deepStrictEqual(requests, ["http://127.0.0.1:1234/bibulm/models"])
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+

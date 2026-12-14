@@ -201,6 +201,7 @@ interface EndpointModelResponse {
   name?: string
   type?: string
   family?: string
+  architecture?: string
   status?: string
   context_length?: number
   max_completion_tokens?: number
@@ -209,6 +210,8 @@ interface EndpointModelResponse {
   context_window?: number
   input_cost?: number
   output_cost?: number
+  reasoning_field?: string
+  reasoning_effort_levels?: string[]
   limit?: {
     context?: number
     input?: number
@@ -225,9 +228,12 @@ interface EndpointModelResponse {
     output?: string[]
   }
   capabilities?: {
+    tools?: boolean
     tool_choice?: boolean
     function_calling?: boolean
     reasoning?: boolean
+    reasoning_effort?: boolean
+    enable_thinking?: boolean
     vision?: boolean
     temperature?: boolean
     structured_output?: boolean
@@ -412,7 +418,7 @@ function parseEndpointCapabilities(item: EndpointModelResponse) {
   let vision = false
 
   if (item.capabilities) {
-    if (item.capabilities.function_calling || item.capabilities.tool_choice) toolCall = true
+    if (item.capabilities.tools || item.capabilities.function_calling || item.capabilities.tool_choice) toolCall = true
     if (item.capabilities.reasoning) reasoning = true
     if (item.capabilities.temperature) temperature = true
     if (item.capabilities.vision) vision = true
@@ -449,6 +455,53 @@ function endpointMaxOutput(item: EndpointModelResponse): number | undefined {
 
 function isEmbeddingModel(item: EndpointModelResponse): boolean {
   return item.type === "embedding" || item.capabilities?.embeddings === true
+}
+
+function isCanonicalBibulmItem(item: EndpointModelResponse): boolean {
+  return isRecord(item.capabilities) && typeof item.context_length === "number"
+}
+
+function buildFromCanonicalBibulm(
+  id: string,
+  item: EndpointModelResponse,
+  displayStyle: DisplayStyle,
+): EnrichedModel {
+  const caps = parseEndpointCapabilities(item)
+  const friendlyName =
+    (typeof item.name === "string" && item.name !== item.id ? item.name : undefined) ?? id
+  const fallbackInput = caps.vision ? ["text", "image"] : ["text"]
+  const epModalities = item.modalities?.input?.length
+    ? {
+        input: item.modalities.input,
+        output: item.modalities.output?.length ? item.modalities.output : ["text"],
+      }
+    : undefined
+
+  const model: EnrichedModel = {
+    name: displayStyle === "slug" ? id : friendlyName,
+    limit: {
+      context: endpointContextWindow(item) ?? 128_000,
+      output: endpointMaxOutput(item) ?? 4096,
+    },
+    modalities: epModalities ?? { input: fallbackInput, output: ["text"] },
+  }
+
+  const family =
+    typeof item.architecture === "string" && item.architecture.length > 0
+      ? item.architecture
+      : typeof item.family === "string" && item.family.length > 0
+        ? item.family
+        : undefined
+  if (family !== undefined) model.family = family
+  if (caps.reasoning) model.reasoning = true
+  if (caps.temperature) model.temperature = true
+  if (caps.toolCall) model.tool_call = true
+  if (caps.vision) model.attachment = true
+  if (typeof item.reasoning_field === "string" && item.reasoning_field.length > 0) {
+    model.interleaved = { field: item.reasoning_field }
+  }
+
+  return model
 }
 
 function buildFromOpenCodeV1(
@@ -512,7 +565,9 @@ export async function discoverAndEnrich(
   displayStyle: DisplayStyle = "slug",
 ): Promise<Record<string, EnrichedModel>> {
   const rawModels = await fetchEndpointModels(baseURL, apiKey)
-  const needsModelsDev = rawModels.some((item) => !isEmbeddingModel(item) && !isRecord(item.opencode?.v1))
+  const needsModelsDev = rawModels.some(
+    (item) => !isEmbeddingModel(item) && !isRecord(item.opencode?.v1) && !isCanonicalBibulmItem(item),
+  )
   const lookup = needsModelsDev ? await getLookupMap() : new Map<string, ModelsDevModel>()
   const result: Record<string, EnrichedModel> = {}
 
@@ -522,6 +577,10 @@ export async function discoverAndEnrich(
     const id = sanitizeModelId(item.id)
     if (isRecord(item.opencode?.v1)) {
       result[id] = buildFromOpenCodeV1(id, item, item.opencode.v1 as OpenCodeV1ModelPayload, displayStyle)
+      continue
+    }
+    if (isCanonicalBibulmItem(item)) {
+      result[id] = buildFromCanonicalBibulm(id, item, displayStyle)
       continue
     }
 

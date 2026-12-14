@@ -93,6 +93,7 @@ interface EndpointModel {
   name?: string
   type?: string
   family?: string
+  architecture?: string
   status?: string
   context_length?: number
   max_completion_tokens?: number
@@ -101,13 +102,20 @@ interface EndpointModel {
   context_window?: number
   input_cost?: number
   output_cost?: number
+  /** Canonical BibuLM field: response-side reasoning field name (e.g. "reasoning_content"). */
+  reasoning_field?: string
+  /** Canonical BibuLM field: supported reasoning effort levels (e.g. ["low", "medium", "high"]). */
+  reasoning_effort_levels?: string[]
   limit?: { context?: number; input?: number; output?: number }
   cost?: { input?: number; output?: number; cache_read?: number; cache_write?: number }
   modalities?: { input?: string[]; output?: string[] }
   capabilities?: {
+    tools?: boolean
     tool_choice?: boolean
     function_calling?: boolean
     reasoning?: boolean
+    reasoning_effort?: boolean
+    enable_thinking?: boolean
     vision?: boolean
     temperature?: boolean
     structured_output?: boolean
@@ -401,7 +409,7 @@ function capabilities(item: EndpointModel) {
   let temperature = false
   let vision = false
   if (item.capabilities) {
-    if (item.capabilities.function_calling || item.capabilities.tool_choice) toolCall = true
+    if (item.capabilities.tools || item.capabilities.function_calling || item.capabilities.tool_choice) toolCall = true
     if (item.capabilities.reasoning) reasoning = true
     if (item.capabilities.temperature) temperature = true
     if (item.capabilities.vision) vision = true
@@ -423,6 +431,65 @@ function num(value: unknown): number | undefined {
 
 function isEmbeddingModel(item: EndpointModel): boolean {
   return item.type === "embedding" || item.capabilities?.embeddings === true
+}
+
+function isCanonicalBibulmItem(item: EndpointModel): boolean {
+  return isRecord(item.capabilities) && typeof item.context_length === "number"
+}
+
+function buildFromCanonicalBibulm(
+  id: string,
+  item: EndpointModel,
+  displayStyle: DisplayStyle | undefined,
+  secrets: readonly string[],
+): EnrichedModel {
+  const caps = capabilities(item)
+  const remoteName = typeof item.name === "string" && item.name !== item.id && !containsSecret(item.name, secrets) ? item.name : undefined
+  const fallbackInput = caps.vision ? ["text", "image"] : ["text"]
+  const epModalities = item.modalities?.input?.length
+    ? {
+        input: item.modalities.input,
+        output: item.modalities.output?.length ? item.modalities.output : ["text"],
+      }
+    : undefined
+  const family =
+    typeof item.architecture === "string" && item.architecture.length > 0
+      ? item.architecture
+      : typeof item.family === "string" && item.family.length > 0
+        ? item.family
+        : undefined
+  const reasoningField = typeof item.reasoning_field === "string" && item.reasoning_field.length > 0 ? item.reasoning_field : undefined
+  const effortLevels = Array.isArray(item.reasoning_effort_levels)
+    ? item.reasoning_effort_levels.filter((e): e is string => typeof e === "string" && e.length > 0)
+    : undefined
+
+  const model: EnrichedModel = {
+    name: displayStyle === "name" ? remoteName ?? id : id,
+    limit: {
+      context: num(item.context_length) ?? 128_000,
+      ...(num(item.limit?.input) !== undefined ? { input: num(item.limit?.input) } : {}),
+      output: num(item.max_output_tokens) ?? 4096,
+    },
+    modalities: epModalities ?? { input: fallbackInput, output: ["text"] },
+    ...(typeof item.type === "string" ? { type: item.type } : {}),
+    ...(family !== undefined ? { family } : {}),
+    ...(caps.reasoning ? { reasoning: true } : {}),
+    ...(caps.temperature ? { temperature: true } : {}),
+    ...(caps.toolCall ? { tool_call: true } : {}),
+    ...(caps.vision ? { attachment: true } : {}),
+    ...(reasoningField !== undefined ? { compatibility: { reasoningField } } : {}),
+  }
+
+  if (caps.reasoning) {
+    const toggle = item.capabilities?.enable_thinking === true || item.capabilities?.reasoning_effort === true
+    model.reasoning_controls = {
+      supported: true,
+      ...(toggle ? { toggle: true } : {}),
+      ...(effortLevels && effortLevels.length > 0 ? { effort: effortLevels } : {}),
+    }
+  }
+
+  return model
 }
 
 function parseCompatibility(raw: unknown): ModelCompatibility | undefined {
@@ -527,7 +594,9 @@ function buildFromOpenCodeV2(
 export async function discoverAndEnrich(baseURL: string, options: DiscoverOptions = {}): Promise<Record<string, EnrichedModel>> {
   const items = await fetchEndpointModels(baseURL, options)
   if (options.signal?.aborted) throw new CancelledError()
-  const needsModelsDev = items.some((item) => !isEmbeddingModel(item) && !isRecord(item.opencode?.v2))
+  const needsModelsDev = items.some(
+    (item) => !isEmbeddingModel(item) && !isRecord(item.opencode?.v2) && !isCanonicalBibulmItem(item),
+  )
   const table = needsModelsDev ? await getLookup(options.signal) : new Map<string, ModelsDevModel>()
   if (options.signal?.aborted) throw new CancelledError()
   const secrets = [options.apiKey, ...(options.secrets ?? [])].filter((value): value is string => !!value)
@@ -539,6 +608,10 @@ export async function discoverAndEnrich(baseURL: string, options: DiscoverOption
 
     if (isRecord(item.opencode?.v2)) {
       result[id] = buildFromOpenCodeV2(id, item, item.opencode.v2 as OpenCodeV2Payload, options.displayStyle, secrets)
+      continue
+    }
+    if (isCanonicalBibulmItem(item)) {
+      result[id] = buildFromCanonicalBibulm(id, item, options.displayStyle, secrets)
       continue
     }
 

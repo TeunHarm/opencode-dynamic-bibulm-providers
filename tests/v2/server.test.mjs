@@ -144,6 +144,96 @@ test("startup discovers BibuLM /bibulm/models directly in a single request and p
   }
 })
 
+test("canonical BibuLM /bibulm/models (no opencode block) derives compatibility and reasoning controls client-side", async () => {
+  const bibulm = await startFixture({
+    bibulmModels: [
+      {
+        id: "qwen3-coder-30b",
+        owned_by: "local",
+        name: "Qwen3 Coder 30B",
+        type: "chat",
+        architecture: "qwen3moe",
+        context_length: 65536,
+        max_output_tokens: 32768,
+        reasoning_field: "reasoning_content",
+        reasoning_effort_levels: ["minimal", "low", "medium", "high", "xhigh", "max"],
+        modalities: { input: ["text"], output: ["text"] },
+        capabilities: {
+          tools: true,
+          vision: false,
+          reasoning: true,
+          reasoning_effort: true,
+          enable_thinking: true,
+          embeddings: false,
+          structured_output: false,
+          temperature: true,
+        },
+      },
+      {
+        id: "plain-model",
+        owned_by: "local",
+        name: "Plain Model",
+        type: "chat",
+        context_length: 8192,
+        max_output_tokens: 2048,
+        modalities: { input: ["text"], output: ["text"] },
+        capabilities: { tools: false, vision: false, reasoning: false, temperature: true },
+      },
+      {
+        id: "nomic-embed-text",
+        owned_by: "local",
+        name: "Nomic Embed",
+        type: "embedding",
+        context_length: 8192,
+        modalities: { input: ["text"], output: ["text"] },
+        capabilities: { embeddings: true },
+      },
+    ],
+  })
+  try {
+    const { host } = await boot({
+      configProviders: { bibulm: { name: "BibuLM", settings: { baseURL: bibulm.baseURL } } },
+    })
+    // Embedding models are filtered out; chat models survive.
+    assert.deepEqual(models(host, "bibulm"), ["plain-model", "qwen3-coder-30b"])
+    assert.deepEqual(bibulm.state.seenPaths, ["/bibulm/models"])
+    const record = host.records().get("bibulm")
+    decodeProvider(record)
+    const decoded = decodeModels(record)
+    assert.equal(decoded.length, 2)
+
+    const reasoningModel = decoded.find((m) => m.id === "qwen3-coder-30b")
+    assert.ok(reasoningModel)
+    assert.equal(reasoningModel.family, "qwen3moe")
+    // Top-level reasoning_field maps to compatibility.reasoningField.
+    assert.deepEqual(reasoningModel.compatibility, { reasoningField: "reasoning_content" })
+    // capabilities.tools is honored; limits come from context_length/max_output_tokens.
+    assert.equal(reasoningModel.capabilities.tools, true)
+    assert.deepEqual(reasoningModel.capabilities.input, ["text"])
+    assert.deepEqual(reasoningModel.capabilities.output, ["text"])
+    assert.equal(reasoningModel.limit.context, 65536)
+    assert.equal(reasoningModel.limit.output, 32768)
+    // reasoning_effort_levels + enable_thinking map to effort + "none" variants.
+    assert.deepEqual(
+      reasoningModel.variants.map((v) => v.id),
+      ["minimal", "low", "medium", "high", "xhigh", "max", "none"],
+    )
+    assert.deepEqual(reasoningModel.cost, [])
+    assert.equal(reasoningModel.status, "active")
+
+    const plainModel = decoded.find((m) => m.id === "plain-model")
+    assert.ok(plainModel)
+    // No reasoning_field and no reasoning capability: nothing derived.
+    assert.equal(plainModel.compatibility, undefined)
+    assert.deepEqual(plainModel.variants, [])
+    assert.equal(plainModel.capabilities.tools, false)
+    assert.equal(plainModel.limit.context, 8192)
+    assert.equal(plainModel.limit.output, 2048)
+  } finally {
+    await bibulm.close()
+  }
+})
+
 test("startup discovers eligible config providers once and produces schema-valid native models", async () => {
   const { host } = await boot({
     configProviders: { proxy: { name: "Proxy", settings: { baseURL: fixture.baseURL } } },
